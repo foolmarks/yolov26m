@@ -60,7 +60,6 @@ from afe.apis.defines import (
     CalibrationMethod,
     bfloat16_quantization,
     default_quantization,
-    gen1_target,
     gen2_target,
     TensorDRAMLayout,
 )
@@ -298,16 +297,15 @@ def implement(args):
 
     # importer parameters
     importer_params: ImporterParams = onnx_source(
+        flexible_batch_size=False,
         model_path=str(args.model_path),
         shape_dict=input_shapes_dict,
         dtype_dict=input_types_dict,
     )
 
-    # select Gen 1 or Gen 2 as target device
-    target = gen2_target if args.generation == 2 else gen1_target
 
     # load ONNX floating-point model into SiMa's LoadedNet format
-    loaded_net = load_model(importer_params, flexible_batch_size=False, target=target, log_level=logging.INFO)
+    loaded_net = load_model(importer_params, target=gen2_target, log_level=logging.INFO)
     print(f"Loaded model from {args.model_path}", flush=True)
 
     """
@@ -455,6 +453,13 @@ def implement(args):
         flush=True,
     )
 
+    # extract elf and mpk json for use in benchmarking
+    archive_path = results_dir / f"{output_model_name}_mpk.tar.gz"
+    benchmark_dir = results_dir / "benchmark"
+    with tarfile.open(str(archive_path)) as tar:
+        tar.extract(f"{output_model_name}_mpk.json", str(benchmark_dir))
+        tar.extract(f"{output_model_name}_stage1_mla.elf", str(benchmark_dir))
+
 
     return
 
@@ -475,7 +480,6 @@ def run_main():
     ap.add_argument("-bd", "--build_dir",  type=Path, default="build", help="Path of build folder. Default is build")
     ap.add_argument("-m",  "--model_path", type=Path, default="./<insert_model_name>.onnx", help="path to ONNX model")
     ap.add_argument("-b",  "--batch_size", type=int,  default=1, help="requested batch size for compile. Default is 1")
-    ap.add_argument("-g",  "--generation", type=int,  default=2, choices=[1, 2], help="Target device: 1 = DaVinci, 2 = Modalix. Default is 2")
     ap.add_argument("-cd", "--calib_dir",  type=Path, default="./calib_data", help="Path to folder containing calibration samples. Default is ./calib_data")
     ap.add_argument("-td", "--test_dir",   type=Path, default="./test_data", help="Path to folder containing test samples. Default is ./test_data")
     # quantization options
@@ -514,3 +518,4 @@ def run_main():
 
 if __name__ == "__main__":
     run_main()
+    

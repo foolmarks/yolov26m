@@ -2,7 +2,6 @@
 
 * Read and obey instructions in CLAUDE.md and AGENTS.md
 
-
 ## Task
 * Create a Python ONNX inference script named run_onnx.py that does the following:
     * Loop through the images in the test images folder, executing the following:

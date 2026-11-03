@@ -11,6 +11,8 @@ import onnxruntime as ort
 
 from utils import (
     COCO_CLASSES,
+    INPUT_H,
+    INPUT_W,
     draw_detections,
     get_image_paths,
     prepare_output_dir,
@@ -24,53 +26,45 @@ TEST_DIR = "./test_images"
 RESULTS_DIR = "./build/onnx_mod_pred"
 CONF = 0.25
 MAX_DET = 300
-BBOX_OUTPUTS = ("bbox_0", "bbox_1", "bbox_2")
-CLASS_OUTPUTS = ("class_prob_0", "class_prob_1", "class_prob_2")
+OUTPUT_NAMES = ["bbox_0", "bbox_1", "bbox_2", "class_prob_0", "class_prob_1", "class_prob_2"]
 
 
-def box_decode(outputs, in_h, in_w):
-    """yolo26 BoxDecode: sigmoid class logits, keep every (cell, class) above CONF,
-    raw ltrb distance decode from cell centres, top-k by score, no NMS.
-    Boxes are in model-input pixels."""
+def box_decode(bbox_heads, class_heads):
+    """yolo26 BoxDecode: sigmoid on class logits, keep every (cell, class) above CONF,
+    l/t/r/b distance decode around each cell centre, top-k by score, no NMS.
+    Boxes are x1, y1, x2, y2 in model-input pixels."""
     boxes, scores, class_ids = [], [], []
-    for bbox_name, cls_name in zip(BBOX_OUTPUTS, CLASS_OUTPUTS):
-        ltrb = outputs[bbox_name][0]                      # (4, H, W)
-        prob = 1.0 / (1.0 + np.exp(-outputs[cls_name][0]))  # (80, H, W)
-        _, h, w = ltrb.shape
-        sx, sy = in_w / w, in_h / h
+    for ltrb, logits in zip(bbox_heads, class_heads):
+        ltrb, logits = ltrb[0], logits[0]  # (4, H, W), (80, H, W)
+        prob = 1.0 / (1.0 + np.exp(-logits))
+        stride_x, stride_y = INPUT_W / ltrb.shape[2], INPUT_H / ltrb.shape[1]
         cls, ys, xs = np.nonzero(prob > CONF)
-        ax, ay = xs + 0.5, ys + 0.5
+        cx, cy = xs + 0.5, ys + 0.5
         l, t, r, b = ltrb[:, ys, xs]
-        boxes.append(np.stack([(ax - l) * sx, (ay - t) * sy, (ax + r) * sx, (ay + b) * sy], 1))
+        boxes.append(np.stack([(cx - l) * stride_x, (cy - t) * stride_y,
+                               (cx + r) * stride_x, (cy + b) * stride_y], axis=1))
         scores.append(prob[cls, ys, xs])
         class_ids.append(cls)
-    boxes, scores, class_ids = np.concatenate(boxes), np.concatenate(scores), np.concatenate(class_ids)
+    boxes, scores, class_ids = map(np.concatenate, (boxes, scores, class_ids))
     order = np.argsort(-scores)[:MAX_DET]
     return boxes[order], scores[order], class_ids[order]
 
 
 def main():
     session = ort.InferenceSession(MODEL_PATH, providers=["CPUExecutionProvider"])
-    inp = session.get_inputs()[0]
-    _, _, in_h, in_w = inp.shape
-    out_names = [o.name for o in session.get_outputs()]
+    input_name = session.get_inputs()[0].name
 
     prepare_output_dir(RESULTS_DIR)
 
     for path in get_image_paths(TEST_DIR):
-        # Read and preprocess
-        img_rgb, x, r, pad_x, pad_y = preprocess(path, in_h, in_w)
+        img_rgb, x, r, pad_x, pad_y = preprocess(path, INPUT_H, INPUT_W)
 
-        # Inference
-        outputs = dict(zip(out_names, session.run(None, {inp.name: x})))
+        outputs = session.run(OUTPUT_NAMES, {input_name: x})
 
-        # Post-processing, then map boxes back to the original image and clip to it
-        boxes, scores, class_ids = box_decode(outputs, in_h, in_w)
-        boxes = unletterbox_boxes(boxes, r, pad_x, pad_y)
+        boxes, scores, class_ids = box_decode(outputs[:3], outputs[3:])
         h, w = img_rgb.shape[:2]
-        boxes = np.clip(boxes, 0, [w, h, w, h])
+        boxes = np.clip(unletterbox_boxes(boxes, r, pad_x, pad_y), 0, [w, h, w, h])
 
-        # Annotate the original RGB image and write as BGR PNG
         annotated = draw_detections(img_rgb, boxes, scores, class_ids, COCO_CLASSES)
         out_path = save_annotated(annotated, path, RESULTS_DIR)
         print(f"{os.path.basename(path)}: {len(scores)} detections -> {out_path}")

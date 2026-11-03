@@ -38,7 +38,7 @@ The quantization parameters can be adjusted via command line arguments
 
 """
 Author: Mark Harvey
-Created: 2026-10-14
+Created: 2026-11-03
 """
 
 
@@ -61,7 +61,6 @@ from afe.apis.defines import (
     CalibrationMethod,
     bfloat16_quantization,
     default_quantization,
-    gen1_target,
     gen2_target,
     TensorDRAMLayout,
 )
@@ -79,8 +78,8 @@ from utils import (
     COCO_CLASSES,
     draw_detections,
     get_image_paths,
-    letterbox,
     prepare_output_dir,
+    preprocess,
     save_annotated,
     unletterbox_boxes,
 )
@@ -289,27 +288,20 @@ def _prepare_results_dir(build_dir: Path, model_path: Path) -> Tuple[Path, str]:
 
 def _preproc(image_path: Path, target_h: int, target_w: int) -> Tuple[np.ndarray, np.ndarray, float, int, int]:
     """
-    Image preprocessing: read with OpenCV, BGR->RGB, Ultralytics letterbox (pad 114) if the
-    size differs from the model input, /255, NHWC float32.
-    Returns the preprocessed NHWC tensor, the original RGB image and the letterbox ratio and padding.
+    Image preprocessing: BGR->RGB, letterbox if needed (pad 114), /255, NHWC float32.
+    Returns the NHWC tensor, the original RGB image and the letterbox ratio and padding.
     """
-    img_rgb = cv2.cvtColor(cv2.imread(str(image_path)), cv2.COLOR_BGR2RGB)
-    x, r, pad_x, pad_y = img_rgb, 1.0, 0, 0
-    if img_rgb.shape[:2] != (target_h, target_w):
-        x, r, pad_x, pad_y = letterbox(img_rgb, target_h, target_w)
-    preprocessed_image = (x.astype(np.float32) / 255.0)[None]
-    return preprocessed_image, img_rgb, r, pad_x, pad_y
+    img_rgb, x, r, pad_x, pad_y = preprocess(str(image_path), target_h, target_w)
+    return x.transpose(0, 2, 3, 1), img_rgb, r, pad_x, pad_y
 
 
 def _box_decode(outputs: List[np.ndarray], in_h: int, in_w: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    YOLO26 post-processing as executed by Neat's BoxDecode: sigmoid on the class logits,
-    keep every (cell, class) above CONF, raw ltrb distance decode from cell centres,
-    top-k by score, no NMS.
+    YOLO26 post-processing as executed by Neat's BoxDecode: sigmoid on class logits, keep every
+    (cell, class) above CONF, l/t/r/b distance decode around each cell centre, top-k by score, no NMS.
 
     Args:
-        outputs: six NHWC tensors from .execute() in model output order
-                 (bbox_0, bbox_1, bbox_2, class_prob_0, class_prob_1, class_prob_2).
+        outputs: six NHWC tensors in model output order (bbox_0..2, class_prob_0..2).
         in_h, in_w: model input height and width.
 
     Returns:
@@ -317,17 +309,17 @@ def _box_decode(outputs: List[np.ndarray], in_h: int, in_w: int) -> Tuple[np.nda
     """
     boxes, scores, class_ids = [], [], []
     for ltrb, logits in zip(outputs[:3], outputs[3:]):
-        ltrb = ltrb[0]                                    # (H, W, 4)
-        prob = 1.0 / (1.0 + np.exp(-logits[0]))           # (H, W, 80)
-        h, w, _ = ltrb.shape
-        sx, sy = in_w / w, in_h / h
+        ltrb, logits = ltrb[0], logits[0]  # (H, W, 4), (H, W, 80)
+        prob = 1.0 / (1.0 + np.exp(-logits))
+        stride_x, stride_y = in_w / ltrb.shape[1], in_h / ltrb.shape[0]
         ys, xs, cls = np.nonzero(prob > CONF)
-        ax, ay = xs + 0.5, ys + 0.5
+        cx, cy = xs + 0.5, ys + 0.5
         l, t, r, b = ltrb[ys, xs].T
-        boxes.append(np.stack([(ax - l) * sx, (ay - t) * sy, (ax + r) * sx, (ay + b) * sy], 1))
+        boxes.append(np.stack([(cx - l) * stride_x, (cy - t) * stride_y,
+                               (cx + r) * stride_x, (cy + b) * stride_y], axis=1))
         scores.append(prob[ys, xs, cls])
         class_ids.append(cls)
-    boxes, scores, class_ids = np.concatenate(boxes), np.concatenate(scores), np.concatenate(class_ids)
+    boxes, scores, class_ids = map(np.concatenate, (boxes, scores, class_ids))
     order = np.argsort(-scores)[:MAX_DET]
     return boxes[order], scores[order], class_ids[order]
 
@@ -340,7 +332,6 @@ def implement(args):
     Make results folder
     """
     results_dir, output_model_name = _prepare_results_dir(args.build_dir, args.model_path)
-
 
 
     """
@@ -358,16 +349,15 @@ def implement(args):
 
     # importer parameters
     importer_params: ImporterParams = onnx_source(
+        flexible_batch_size=False,
         model_path=str(args.model_path),
         shape_dict=input_shapes_dict,
         dtype_dict=input_types_dict,
     )
 
-    # select Gen 1 or Gen 2 as target device
-    target = gen2_target if args.generation == 2 else gen1_target
 
     # load ONNX floating-point model into SiMa's LoadedNet format
-    loaded_net = load_model(importer_params, flexible_batch_size=False, target=target, log_level=logging.INFO)
+    loaded_net = load_model(importer_params, target=gen2_target, log_level=logging.INFO)
     print(f"Loaded model from {args.model_path}", flush=True)
 
     """
@@ -378,17 +368,11 @@ def implement(args):
     """
     if args.precision == "bf16":
         # BF16 does not use calibration data - one random NHWC float32 tensor per input sets shape and dtype
-        calib_data = [
-            {n: np.random.rand(s[0], s[2], s[3], s[1]).astype(np.float32) for n, s in input_shapes_dict.items()}
-        ]
-        print("Prepared 1 random calibration sample for BF16", flush=True)
+        calib_data = [{n: np.random.rand(s[0], s[2], s[3], s[1]).astype(np.float32) for n, s in input_shapes_dict.items()}]
     else:
-        calib_paths = [Path(p) for p in get_image_paths(str(args.calib_dir))][:args.num_calib_samples]
-        calib_data = [
-            {n: _preproc(p, target_h=s[2], target_w=s[3])[0] for n, s in input_shapes_dict.items()}
-            for p in calib_paths
-        ]
-        print(f"Prepared {len(calib_data)} calibration samples from {args.calib_dir}", flush=True)
+        calib_paths = get_image_paths(str(args.calib_dir))[:args.num_calib_samples]
+        calib_data = [{n: _preproc(Path(p), target_h=s[2], target_w=s[3])[0] for n, s in input_shapes_dict.items()} for p in calib_paths]
+    print(f"Prepared {len(calib_data)} calibration samples", flush=True)
     num_calib_samples = min(args.num_calib_samples, len(calib_data))
 
 
@@ -475,13 +459,10 @@ def implement(args):
                 x, img_rgb, r, pad_x, pad_y = _preproc(image_path, target_h=s[2], target_w=s[3])
                 data = {n: x}
                 quantized_net_output = quant_model.execute(data, fast_mode=True)
-
-                # post-processing, then map boxes back to the original image and clip to it
                 boxes, scores, class_ids = _box_decode(quantized_net_output, in_h=s[2], in_w=s[3])
                 h, w = img_rgb.shape[:2]
                 boxes = np.clip(unletterbox_boxes(boxes, r, pad_x, pad_y), 0, [w, h, w, h])
 
-                # annotate the original RGB image and write as BGR PNG
                 annotated = draw_detections(img_rgb, boxes, scores, class_ids, COCO_CLASSES)
                 out_path = save_annotated(annotated, str(image_path), str(pred_dir))
                 print(f"{image_path.name}: {len(scores)} detections -> {out_path}", flush=True)
@@ -511,6 +492,13 @@ def implement(args):
         flush=True,
     )
 
+    # extract elf and mpk json for use in benchmarking
+    archive_path = results_dir / f"{output_model_name}_mpk.tar.gz"
+    benchmark_dir = results_dir / "benchmark"
+    with tarfile.open(str(archive_path)) as tar:
+        tar.extract(f"{output_model_name}_mpk.json", str(benchmark_dir))
+        tar.extract(f"{output_model_name}_stage1_mla.elf", str(benchmark_dir))
+
 
     return
 
@@ -523,7 +511,6 @@ def run_main():
     ap.add_argument("-bd", "--build_dir",  type=Path, default="build", help="Path of build folder. Default is build")
     ap.add_argument("-m",  "--model_path", type=Path, default="./models/yolo26m_mod.onnx", help="path to ONNX model. Default is ./models/yolo26m_mod.onnx")
     ap.add_argument("-b",  "--batch_size", type=int,  default=1, help="requested batch size for compile. Default is 1")
-    ap.add_argument("-g",  "--generation", type=int,  default=2, choices=[1, 2], help="Target device: 1 = DaVinci, 2 = Modalix. Default is 2")
     ap.add_argument("-cd", "--calib_dir",  type=Path, default="./calib_images", help="Path to folder containing calibration samples. Default is ./calib_images")
     ap.add_argument("-td", "--test_dir",   type=Path, default="./test_images", help="Path to folder containing test samples. Default is ./test_images")
     # quantization options

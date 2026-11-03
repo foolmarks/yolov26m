@@ -30,7 +30,7 @@ namespace neat = simaai::neat;
 
 namespace {
 
-constexpr const char* kCameraDevice = "/dev/video96";
+constexpr const char* kCameraDevice = "/dev/video0";
 constexpr int kWidth = 1920;
 constexpr int kHeight = 1080;
 constexpr int kFps = 30;
@@ -41,7 +41,7 @@ constexpr float kConf = 0.25f;
 constexpr int kMaxDet = 300;
 // Frames allowed inside the model Run; beyond this the capture thread drops the newest frame
 // rather than letting latency build up.
-constexpr std::size_t kMaxInFlight = 3;
+constexpr std::size_t kMaxInFlight = 4;
 constexpr int kBoxThickness = 4; // even, so the half-resolution UV plane gets exactly half
 
 const std::array<const char*, 80> kCocoClasses = {
@@ -68,20 +68,8 @@ void request_stop(int) {
   g_stop = true;
 }
 
-struct Yuv {
-  std::uint8_t y, u, v;
-};
-
-// BT.601 limited-range conversion of an RGB palette entry chosen by class id.
-Yuv class_color(int class_id) {
-  static const std::array<std::array<int, 3>, 6> kRgb = {
-      {{0, 255, 0}, {255, 0, 0}, {0, 128, 255}, {255, 255, 0}, {255, 0, 255}, {0, 255, 255}}};
-  const auto& c = kRgb[static_cast<std::size_t>(std::max(class_id, 0)) % kRgb.size()];
-  const double r = c[0], g = c[1], b = c[2];
-  return {static_cast<std::uint8_t>(16 + (65.481 * r + 128.553 * g + 24.966 * b) / 255.0),
-          static_cast<std::uint8_t>(128 + (-37.797 * r - 74.203 * g + 112.0 * b) / 255.0),
-          static_cast<std::uint8_t>(128 + (112.0 * r - 93.786 * g - 18.214 * b) / 255.0)};
-}
+// Green in BT.601 limited-range YUV.
+constexpr std::uint8_t kBoxY = 145, kBoxU = 54, kBoxV = 34;
 
 int even(int v) {
   return v & ~1;
@@ -107,9 +95,8 @@ void annotate(const neat::Tensor& frame, const std::vector<neat::Box>& boxes) {
     if (x2 <= x1 || y2 <= y1) {
       continue;
     }
-    const Yuv c = class_color(b.class_id);
-    cv::rectangle(y, {x1, y1}, {x2, y2}, cv::Scalar(c.y), kBoxThickness, cv::LINE_AA);
-    cv::rectangle(uv, {x1 / 2, y1 / 2}, {x2 / 2, y2 / 2}, cv::Scalar(c.u, c.v),
+    cv::rectangle(y, {x1, y1}, {x2, y2}, cv::Scalar(kBoxY), kBoxThickness, cv::LINE_AA);
+    cv::rectangle(uv, {x1 / 2, y1 / 2}, {x2 / 2, y2 / 2}, cv::Scalar(kBoxU, kBoxV),
                   kBoxThickness / 2, cv::LINE_8);
 
     const std::string name = (b.class_id >= 0 && b.class_id < static_cast<int>(kCocoClasses.size()))
@@ -121,11 +108,10 @@ void annotate(const neat::Tensor& frame, const std::vector<neat::Box>& boxes) {
     const int lw = even(std::min(ts.width + 8, kWidth - x1));
     const int lh = even(ts.height + baseline + 8);
     const int ly = even(std::max(0, y1 - lh));
-    cv::rectangle(y, {x1, ly}, {x1 + lw, ly + lh}, cv::Scalar(c.y), cv::FILLED, cv::LINE_8);
-    cv::rectangle(uv, {x1 / 2, ly / 2}, {(x1 + lw) / 2, (ly + lh) / 2}, cv::Scalar(c.u, c.v),
+    cv::rectangle(y, {x1, ly}, {x1 + lw, ly + lh}, cv::Scalar(kBoxY), cv::FILLED, cv::LINE_8);
+    cv::rectangle(uv, {x1 / 2, ly / 2}, {(x1 + lw) / 2, (ly + lh) / 2}, cv::Scalar(kBoxU, kBoxV),
                   cv::FILLED, cv::LINE_8);
-    const cv::Scalar text_y = c.y > 128 ? cv::Scalar(16) : cv::Scalar(235);
-    cv::putText(y, text, {x1 + 4, ly + lh - baseline - 4}, cv::FONT_HERSHEY_SIMPLEX, 1.0, text_y,
+    cv::putText(y, text, {x1 + 4, ly + lh - baseline - 4}, cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(16),
                 2, cv::LINE_AA);
   }
 }
@@ -200,7 +186,10 @@ int main() {
     enc_in.width = kWidth;
     enc_in.height = kHeight;
     enc_in.fps_n = kFps;
-    auto sender = neat::nodes::groups::VideoSenderOptions::H264RtpUdpFromRaw(kWidth, kHeight, kFps);
+    neat::SimaEncodeOptions encode;
+    encode.type = neat::SimaEncodeType::H264;
+    encode.fps = kFps;
+    auto sender = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
     sender.host = kInsightHost;
     sender.channel = 0;
     sender.video_port_base = kVideoPortBase;
