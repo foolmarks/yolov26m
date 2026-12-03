@@ -1,54 +1,50 @@
 # usb_insight
 
-YOLO26m object detection on a USB camera attached to the Modalix DevKit, streamed to Neat Insight.
+YOLO26m object detection on the USB camera attached to the Modalix DevKit, with the annotated
+video streamed to Neat Insight on the laptop.
 
 ```
-camera Run   v4l2src /dev/video0, NV12 1920x1080 @ 30 fps
-model Run    EV74 preproc (NV12->RGB, letterbox 640x640 pad 114, normalize, quantize, tessellate)
-             -> MLA -> EV74 BoxDecode (dequantize, detessellate, yolo26 decode, conf 0.25, top 300, no NMS)
-APU          boxes + "class score" labels drawn into the NV12 frame
-encoder Run  H.264 encode -> RTP/UDP -> 192.168.1.29:9000 (Insight channel 0)
+camera Run    v4l2src /dev/video96, NV12 1920x1080 @ 30 fps   -> latest frame
+capture thread copy frame to EV74 memory, queue it, push to the model Run (max 4 in flight)
+model Run     EV74  NV12 -> RGB, letterbox 640x640 (pad 114), /255, quantize
+              MLA   yolo26m_mod (tessellation / detessellation on the MLA)
+              EV74  dequantize, YOLO26 BoxDecode (conf 0.25, top 300, no NMS)
+main thread   pair detections with the oldest queued frame, draw boxes + labels into NV12
+encoder Run   Neat H.264 encoder -> RTP/UDP -> Insight 192.168.1.21:9000 (channel 0)
 ```
 
-A capture thread feeds the model Run while the main thread annotates and encodes, so the
-three stages overlap. At most 4 frames are in flight in the model Run; beyond that the
-capture thread drops the newest frame rather than letting latency build up.
+BoxDecode returns boxes in camera-frame pixels. Annotation snaps box coordinates and line
+thickness to even values, draws on Y with `LINE_AA` and on UV with `LINE_8`, and writes label
+text on Y only.
 
 ## Prerequisites
 
-- Neat SDK `v3.0.0.0` container, and a DevKit paired with it at platform `3.0.0`.
-- Compiled model: `/workspace/build/yolo26m_mod/yolo26m_mod_mpk.tar.gz` (built by `run_modelsdk.py`).
-- USB camera on the DevKit at `/dev/video0` (Logitech BRIO, see `../camera_capabilities.md`).
-- Neat Insight running in the SDK container on 192.168.1.29.
+- Neat SDK container `ghcr.io-sima-neat-sdk-v3.0.0.2`, paired with the DevKit at 192.168.1.20.
+- Compiled model `../build/yolo26m_mod/yolo26m_mod_mpk.tar.gz` (STEP 7 of the top-level README).
+- USB camera on the DevKit at `/dev/video96` (Logitech BRIO, see `../camera_capabilities.md`).
+- Neat Insight running in the SDK container on the laptop (192.168.1.21).
 
-## Build (inside the Neat SDK container)
+## Build
 
-```bash
+In the SDK container (cross-compiles for ARM64):
+
+```shell
 ./app_usb_insight/build.sh
 ```
 
-The ARM64 binary is written to `app_usb_insight/build/usb_insight`.
+## Run
 
-## Run on the DevKit
+From the SDK container, run it on the DevKit:
 
-From an interactive shell in the SDK container:
-
-```bash
+```shell
 dk /workspace/app_usb_insight/build/usb_insight
 ```
 
-Stop with Ctrl+C, or from another container shell:
+An optional first argument overrides the model path. The app prints throughput every 5 s and
+streams until interrupted. Stop it with Ctrl+C, or from another container shell:
 
-```bash
+```shell
 dk shell "pkill -INT -x usb_insight"
 ```
 
-The app prints the throughput every 300 frames, e.g. `frames=300 fps=30.0 boxes=1 dropped=0`.
-
-## View
-
-Open the Insight video viewer in a browser on 192.168.1.29:
-
-```
-https://192.168.1.29:8081/static/viewer.html?src=0
-```
+Open the viewer on the laptop: `https://192.168.1.21:8081/static/viewer.html?src=0`

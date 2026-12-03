@@ -29,7 +29,7 @@ Always read and obey instructions in this file.
     * Application folder: ./app_usb_insight
         * Place all C++source files, build files, binaries, and run instructions here.
     
-* Use this docker container: ghcr.io-sima-neat-sdk-v3.0.0.0
+* Use this docker container: ghcr.io-sima-neat-sdk-v3.0.0.2
     * Verify that it is running - if it is not, stop and warn.
     * Activate the 'model-compiler' virtual environment with 'activate-model-compiler'.
     * There are multiple skills markdown files in the docker container

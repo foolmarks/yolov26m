@@ -38,7 +38,7 @@ The quantization parameters can be adjusted via command line arguments
 
 """
 Author: Mark Harvey
-Created: 2026-11-03
+Created: 2026-12-03
 """
 
 
@@ -48,12 +48,11 @@ import shutil
 import sys
 import tarfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union, Any
+from typing import Dict, List, Optional, Tuple, Union
 
 import cv2
 import numpy as np
 import onnx
-import dataclasses
 
 
 # Palette-specific imports
@@ -62,7 +61,6 @@ from afe.apis.defines import (
     bfloat16_quantization,
     default_quantization,
     gen2_target,
-    TensorDRAMLayout,
 )
 from afe.apis.error_handling_variables import enable_verbose_error_messages
 from afe.apis.loaded_net import load_model, ImporterParams, onnx_source
@@ -71,13 +69,10 @@ from afe.core.utils import length_hinted
 from afe.core.configs import QuantizationPrecision
 from afe.ir.defines import RequantizationMode
 from afe.ir.tensor_type import ScalarType
-from mlc.compiler.model_graph.l1_based import TensorTessellateParameters
-from afe.ir.node import node_is_tuple
 
 from utils import (
     COCO_CLASSES,
     draw_detections,
-    get_image_paths,
     prepare_output_dir,
     preprocess,
     save_annotated,
@@ -88,9 +83,9 @@ from utils import (
 DIVIDER = "-" * 50
 IMAGE_EXTENSIONS = {".bmp", ".gif", ".jpeg", ".jpg", ".png"}
 
-# YOLO26m post-processing, as executed by Neat's BoxDecode
 CONF = 0.25
 MAX_DET = 300
+QUANT_PRED_DIR = "./build/quant_pred"
 
 
 InputDim = Union[int, str, None]
@@ -177,90 +172,22 @@ def _get_onnx_input_shapes_dtypes(
     return shapes_by_input, dtypes_by_input
 
 
+def _list_image_files(folder_path: Path) -> List[Path]:
+    """
+    Return a list of image file paths in the specified folder.
+    """
+    folder = folder_path
+    if not folder.exists():
+        raise FileNotFoundError(f"Folder does not exist: {folder}")
+    if not folder.is_dir():
+        raise NotADirectoryError(f"Path is not a directory: {folder}")
 
+    image_paths: List[Path] = []
+    for entry in sorted(folder.iterdir()):
+        if entry.is_file() and entry.suffix.lower() in IMAGE_EXTENSIONS:
+            image_paths.append(entry)
 
-def _build_tessellate_parameters(mla_tess: bool, mla_detess: bool, quant_model: Any) -> Dict[str, TensorTessellateParameters]:
-    """Builds tessellate parameters for compile and logs internal graph details."""
-
-    tess_params: Dict[str, TensorTessellateParameters] = {}
-    if not mla_tess and not mla_detess:
-        return tess_params
-
-    # Debug: Print internal node names for tessellate parameters
-    print(DIVIDER, flush=True)
-    print("Internal graph structure (for tessellate parameters):", flush=True)
-    print(f"  Input node names: {quant_model._net.input_node_names}", flush=True)
-    print(f"  Output node name: {quant_model._net.output_node_name}", flush=True)
-
-    # Show all nodes to find placeholder names
-    print("  All nodes:", flush=True)
-    for node_name in quant_model._net.nodes.keys():
-        node = quant_model._net.nodes[node_name]
-        from afe.ir.node import node_is_placeholder
-        if node_is_placeholder(node):
-            print(f"    PLACEHOLDER: {node_name}", flush=True)
-    print(DIVIDER, flush=True)
-    if mla_tess and mla_detess:
-        print("MLA TESSELATION + DETESSELATION MODE ENABLED: Using internal MLA node names", flush=True)
-    elif mla_tess:
-        print("MLA TESSELATION-ONLY MODE ENABLED: Using internal MLA node names", flush=True)
-    else:
-        print("MLA DETESSELATION-ONLY MODE ENABLED: Using internal MLA node names", flush=True)
-
-    # Get the MLA node to access internal names
-    print("DEBUG: Checking for MLA_0 node...", flush=True)
-    print(f"DEBUG: Available nodes: {list(quant_model._net.nodes.keys())[:10]}...", flush=True)
-
-    assert "MLA_0" in quant_model._net.nodes, "MLA_0 node not found in compiled model"
-    mla_node = quant_model._net.nodes["MLA_0"]
-
-    print("DEBUG: MLA node found!", flush=True)
-    print(f"DEBUG: MLA node has {len(mla_node.input_names)} inputs", flush=True)
-    print(f"DEBUG: MLA input names: {mla_node.input_names}", flush=True)
-
-    if mla_tess:
-        # Set input tessellate parameters using MLA internal names
-        input_tess_params = TensorTessellateParameters(
-            tile_shape=(0, 0, 0, 0),
-            enable_mla=True,
-            dram_layout=TensorDRAMLayout.HWC
-        )
-
-        for input_idx, input_name in enumerate(mla_node.input_names):
-            print(f"  Input {input_idx}: '{input_name}' -> MLA Direct (HWC)", flush=True)
-            tess_params[input_name] = dataclasses.replace(
-                input_tess_params,
-                persistent_mem_name=f"input_{input_idx}/{input_name}"
-            )
-
-    if mla_detess:
-        # Set output tessellate parameters using MLA internal names
-        output_tess_params = TensorTessellateParameters(
-            tile_shape=(0, 0, 0, 0),
-            enable_mla=True,
-            dram_layout=TensorDRAMLayout.HWC16
-        )
-
-        print(f"DEBUG: MLA output node name: {mla_node.ir.output_node_name}", flush=True)
-        output_node = mla_node.ir.nodes[mla_node.ir.output_node_name]
-        print(f"DEBUG: Output node is tuple: {node_is_tuple(output_node)}", flush=True)
-
-        out_names = output_node.input_node_names if node_is_tuple(output_node) else [output_node.name]
-        print(f"DEBUG: Output names: {out_names}", flush=True)
-
-        for output_idx, output_name in enumerate(out_names):
-            output_key = f"{output_name}_output"
-            print(f"  Output {output_idx}: '{output_key}' -> MLA Direct (HWC16)", flush=True)
-            tess_params[output_key] = dataclasses.replace(
-                output_tess_params,
-                persistent_mem_name=f"output_{output_idx}/{output_name}"
-            )
-
-    print(DIVIDER, flush=True)
-    print(f"DEBUG: Final tessellate_parameters keys: {list(tess_params.keys())}", flush=True)
-    print(DIVIDER, flush=True)
-    return tess_params
-
+    return image_paths
 
 
 def _prepare_results_dir(build_dir: Path, model_path: Path) -> Tuple[Path, str]:
@@ -285,30 +212,24 @@ def _prepare_results_dir(build_dir: Path, model_path: Path) -> Tuple[Path, str]:
     return results_dir, output_model_name
 
 
+def _preproc(image_path: Path, target_h: int, target_w: int) -> np.ndarray:
+    """Image proprocessing."""
+    # RGB, Ultralytics letterbox (pad 114) only if the size differs, /255 - utils.preprocess returns NCHW
+    _, x, _, _, _ = preprocess(str(image_path), target_h, target_w)
+    preprocessed_image = x.transpose(0, 2, 3, 1)  # NCHW -> NHWC
+    return preprocessed_image
 
-def _preproc(image_path: Path, target_h: int, target_w: int) -> Tuple[np.ndarray, np.ndarray, float, int, int]:
+
+def _box_decode(bbox_heads: List[np.ndarray], class_heads: List[np.ndarray],
+                in_h: int, in_w: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Image preprocessing: BGR->RGB, letterbox if needed (pad 114), /255, NHWC float32.
-    Returns the NHWC tensor, the original RGB image and the letterbox ratio and padding.
-    """
-    img_rgb, x, r, pad_x, pad_y = preprocess(str(image_path), target_h, target_w)
-    return x.transpose(0, 2, 3, 1), img_rgb, r, pad_x, pad_y
-
-
-def _box_decode(outputs: List[np.ndarray], in_h: int, in_w: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    YOLO26 post-processing as executed by Neat's BoxDecode: sigmoid on class logits, keep every
-    (cell, class) above CONF, l/t/r/b distance decode around each cell centre, top-k by score, no NMS.
-
-    Args:
-        outputs: six NHWC tensors in model output order (bbox_0..2, class_prob_0..2).
-        in_h, in_w: model input height and width.
-
-    Returns:
-        boxes (N,4) x1,y1,x2,y2 in model-input pixels, scores (N,), class_ids (N,).
+    YOLO26 BoxDecode on NHWC head outputs: sigmoid on class logits, keep every
+    (cell, class) above CONF, l/t/r/b distance decode around each cell centre,
+    top-k of MAX_DET by score, no NMS.
+    Returns x1, y1, x2, y2 boxes in model-input pixels, scores and class ids.
     """
     boxes, scores, class_ids = [], [], []
-    for ltrb, logits in zip(outputs[:3], outputs[3:]):
+    for ltrb, logits in zip(bbox_heads, class_heads):
         ltrb, logits = ltrb[0], logits[0]  # (H, W, 4), (H, W, 80)
         prob = 1.0 / (1.0 + np.exp(-logits))
         stride_x, stride_y = in_w / ltrb.shape[1], in_h / ltrb.shape[0]
@@ -332,6 +253,7 @@ def implement(args):
     Make results folder
     """
     results_dir, output_model_name = _prepare_results_dir(args.build_dir, args.model_path)
+
 
 
     """
@@ -367,13 +289,15 @@ def implement(args):
     The dictionaries are appended to an iterable variable - a list is used in the example below
     """
     if args.precision == "bf16":
-        # BF16 does not use calibration data - one random NHWC float32 tensor per input sets shape and dtype
-        calib_data = [{n: np.random.rand(s[0], s[2], s[3], s[1]).astype(np.float32) for n, s in input_shapes_dict.items()}]
+        # BF16 needs no calibration - one random sample fixes the input shape and dtype
+        calib_data = [{n: np.random.rand(s[0], s[2], s[3], s[1]).astype(np.float32)
+                       for n, s in input_shapes_dict.items()}]
     else:
-        calib_paths = get_image_paths(str(args.calib_dir))[:args.num_calib_samples]
-        calib_data = [{n: _preproc(Path(p), target_h=s[2], target_w=s[3])[0] for n, s in input_shapes_dict.items()} for p in calib_paths]
-    print(f"Prepared {len(calib_data)} calibration samples", flush=True)
+        calib_images = _list_image_files(args.calib_dir)[:args.num_calib_samples]
+        calib_data = [{n: _preproc(p, target_h=s[2], target_w=s[3]) for n, s in input_shapes_dict.items()}
+                      for p in calib_images]
     num_calib_samples = min(args.num_calib_samples, len(calib_data))
+    print(f"Calibration samples: {num_calib_samples}", flush=True)
 
 
     """
@@ -446,9 +370,8 @@ def implement(args):
         print(f"Executing quantized model (backend={'jax' if use_jax else 'normal'})...", flush=True)
 
         # prepare test data in the same way as calibration data
-        test_data = [Path(p) for p in get_image_paths(str(args.test_dir))]
-        pred_dir = args.build_dir / "quant_pred"
-        prepare_output_dir(str(pred_dir))
+        test_data = _list_image_files(args.test_dir)
+        prepare_output_dir(QUANT_PRED_DIR)
 
         num_test_samples = min(args.num_test_samples, len(test_data))
 
@@ -456,15 +379,15 @@ def implement(args):
         # the output can be compared to expected results for evaluation
         for n, s in input_shapes_dict.items():
             for image_path in test_data[:num_test_samples]:
-                x, img_rgb, r, pad_x, pad_y = _preproc(image_path, target_h=s[2], target_w=s[3])
-                data = {n: x}
+                data = {n: _preproc(image_path, target_h=s[2], target_w=s[3])}
                 quantized_net_output = quant_model.execute(data, fast_mode=True)
-                boxes, scores, class_ids = _box_decode(quantized_net_output, in_h=s[2], in_w=s[3])
+                # outputs in model order: bbox_0..2 (1,H,W,4) then class_prob_0..2 (1,H,W,80), NHWC raw logits
+                boxes, scores, class_ids = _box_decode(quantized_net_output[:3], quantized_net_output[3:], s[2], s[3])
+                img_rgb, _, r, pad_x, pad_y = preprocess(str(image_path), s[2], s[3])
                 h, w = img_rgb.shape[:2]
                 boxes = np.clip(unletterbox_boxes(boxes, r, pad_x, pad_y), 0, [w, h, w, h])
-
                 annotated = draw_detections(img_rgb, boxes, scores, class_ids, COCO_CLASSES)
-                out_path = save_annotated(annotated, str(image_path), str(pred_dir))
+                out_path = save_annotated(annotated, str(image_path), QUANT_PRED_DIR)
                 print(f"{image_path.name}: {len(scores)} detections -> {out_path}", flush=True)
 
 
@@ -476,15 +399,11 @@ def implement(args):
         print("Skipping compile phase because --no_compile was specified.", flush=True)
         return
 
-    # parameters for tessellation - only needed if detessellation on MLA output is enabled
-    tessellate_params = _build_tessellate_parameters(args.mla_tess, args.mla_detess, quant_model)
-
     print(f"Compiling with batch size set to {args.batch_size}", flush=True)
     quant_model.compile(
         output_path=str(results_dir),
         batch_size=args.batch_size,
         log_level=logging.INFO,
-        tessellate_parameters=tessellate_params if (args.mla_tess or args.mla_detess) else None,
     )
 
     print(
@@ -526,9 +445,6 @@ def run_main():
     ap.add_argument("-no", "--no_compile",       action="store_true", help="Disable compilation. Default is enabled")
     ap.add_argument("-a",  "--any_shape_on_mla", action="store_true", help="Allow any shape on MLA output tensor. Default is disabled")
     ap.add_argument("-au", "--automatic_layout_conversion", action="store_true", help="Enable automatic layout conversion. Default is disabled")
-    # Advanced Tessellation
-    ap.add_argument("-mt", "--mla_tess",   action="store_true", help="Enable tesselation on MLA. Default is disabled")
-    ap.add_argument("-md", "--mla_detess", action="store_true", help="Enable detess on MLA. Default is disabled")
     # Engine for evaluation
     ap.add_argument("--executor", default="normal", choices=["jax", "normal"], help="Backend for verification")
     # Override nodes list for BF16 quantization

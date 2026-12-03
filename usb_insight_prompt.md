@@ -5,7 +5,7 @@
 * Video input source: USB camera connected to synced devkit.
 
 * External Ubuntu machine Running Neat Insight
-    * IP address: 192.168.1.29
+    * IP address: 192.168.1.21
     * Use this laptop as the Neat Insight host and browser display machine.
 
 
@@ -34,21 +34,16 @@
 
 #### USB camera input
 * Use NV12 format, 30 fps, 1920x1080 resolution.
-* Capture frames with v4l2src
-* Put into a separate async Neat Run
 
 #### Image Preprocessing
 * Execute on EV74 CVU:
-    * Refer to the 0_preproc.json file inside the compiled model .tar.gz archive but implement these points:
-        * Convert from USB camera's output video format to RGB.
-        * Preprocessing.
-        * Quantize.
-        * Tessellate.
+    * Convert from USB camera's output video format to RGB.
+    * Preprocessing.
+    * Quantize.
+    * Tessellate.
 
 #### Model inference
 * Execute on MLA:
-    * The compiled/packed model contains a pipeline_sequence.json file - Ignore references to processtvm in this file
-
 
 #### Annotation
 * Execute on APU:

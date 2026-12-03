@@ -1,19 +1,18 @@
 # Yolov26m example
 
 End-to-end example of running the COCO-trained YOLO26m detector on a SiMa.ai Modalix DevKit.
-The stock ONNX export is rewritten to expose the six raw detection-head tensors, then quantized and
-compiled with the ModelSDK so box decoding runs on the hardware BoxDecode rather than inside the graph.
+The stock ONNX export is rewritten to expose the six raw detection-head tensors, then quantized and compiled with the ModelSDK so box decoding runs on the hardware BoxDecode rather than inside the graph.
 
 ## Software and hardware used in this example
 
 - SiMa.ai Modalix DevKit — Modalix SoM board (aarch64), with the MLA accelerator for inference and the EV74 CVU for preprocessing and box decoding.
-- DevKit platform firmware / system image: `3.0.0_master_B2501`, built on 2026-10-29; eLxr 26.04.02 (agate), Linux kernel `6.18.3-modalix`.
-- SiMa Neat SDK: `3.0.0.0`, using Docker image `ghcr.io/sima-neat/sdk:v3.0.0.0` for the development and cross-compilation environment.
-- SiMa ModelSDK (Model Compiler): `3.0.0` (`sima-frontend` `3.0.0.dev0+master.402`), used to quantize, evaluate, and compile the YOLO26m model.
-- SiMa Neat runtime: `0.6.0` on the DevKit and in the SDK sysroot, with GStreamer plugins `simaai-gst-plugins` `3.0.0` on the DevKit, used to run the preprocessing, inference, and detection-decoding pipeline.
-- EV74 CVU firmware package: `0.6.0+local.df114a96664e` (`simaai-kernels-firmware`).
-- Neat Insight: `0.0.10`, bundled with Neat SDK `3.0.0.0`, used to view the annotated video the C++ Neat application streams to the host.
-- USB camera: Logitech BRIO 4K Stream Edition on the DevKit (`/dev/video0`).
+- DevKit platform firmware / system image: `3.0.1_master_B2798`, built on 2026-11-16; eLxr 26.04.02 (agate), Linux kernel `6.18.3-modalix`.
+- SiMa Neat SDK: `3.0.0.2`, using Docker image `ghcr.io/sima-neat/sdk:v3.0.0.2` for the development and cross-compilation environment.
+- SiMa ModelSDK (Model Compiler): `3.0.0` (`sima-frontend` `3.0.0.dev0+master.403`), used to quantize, evaluate, and compile the YOLO26m model.
+- SiMa Neat runtime: `0.6.2` on the DevKit and in the SDK sysroot, with GStreamer plugins `simaai-gst-plugins` `3.0.0` on the DevKit, used to run the preprocessing, inference, and detection-decoding pipeline.
+- EV74 CVU firmware package: `0.6.2` (`simaai-kernels-firmware`).
+- Neat Insight: `0.0.11`, bundled with Neat SDK `3.0.0.2`, used to view the annotated video the C++ Neat application streams to the host.
+- USB camera: Logitech BRIO 4K Stream Edition on the DevKit (`/dev/video96`).
 
 
 
@@ -80,10 +79,8 @@ Steps #2 - #8 are run from inside it (STEP #8 reaches the paired devkit with `dk
 
 ## STEP 1: Download trained Yolov26m PyTorch model and convert to ONNX
 
-The COCO-trained YOLO26m checkpoint is downloaded from the Ultralytics GitHub
-releases as a PyTorch `.pt` file, then exported to ONNX with the settings the
-SiMa tools expect: a fixed 640x640 input, static shapes, and simplification with
-onnxslim. Both files are written to `./models`, giving `yolo26m.pt` and the
+The COCO-trained YOLO26m checkpoint is downloaded from the Ultralytics GitHub releases as a PyTorch `.pt` file, then exported to ONNX with the settings the
+SiMa tools expect: a fixed 640x640 input, static shapes, and simplification with onnxslim. Both files are written to `./models`, giving `yolo26m.pt` and the
 `yolo26m.onnx` that every later step works from.
 
 Requires Ultralytics package to be installed (pip install ultralytics onnx onnxslim)
@@ -107,20 +104,20 @@ $ sima-cli sdk neat
 If a devkit is paired with the host machine, the prompt will appear like this with the devkit IP address:
 
 ```shell
-[DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.0:/workspace$
+[DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$
 ```
 
 If no devkit is paired, then the prompt will appear like this:
 
 ```shell
-user@neat-sdk-v3.0.0.0:/workspace$
+user@neat-sdk-v3.0.0.2:/workspace$
 ```
 
 
 Activate the model compiler environment like this:
 
 ```shell
-[DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.0:/workspace$ activate-model-compiler
+[DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ activate-model-compiler
 ```
 
 
@@ -132,7 +129,7 @@ Activate the model compiler environment like this:
 For custom datasets, add approximately 100 representative images to a folder named ./calib_images and approximately 10 images to a folder named ./test_images. Images that are not 640x640 are letterboxed to 640x640 by the scripts in STEP #4, #6 and #7.
 
 ```shell
-(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.0:/workspace$ python get_coco.py --force
+(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ python get_coco.py --force
 ```
 
 
@@ -151,7 +148,7 @@ image annotated with the bounding boxes, class names and scores is written as a 
 
 
 ```shell
-(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.0:/workspace$ python run_onnx.py
+(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ python run_onnx.py
 ```
 
 ![Baseline ONNX detections](./readme_images/onnx_pred.jpg)
@@ -169,7 +166,7 @@ better. Any node no longer feeding an output is pruned, and the result is writte
 
 
 ```shell
-(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.0:/workspace$ python rewrite_yolo26m.py
+(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ python rewrite_yolo26m.py
 ```
 
 
@@ -193,7 +190,7 @@ The decode applies its own sigmoid, so the class heads must emit raw logits: in 
 `class_prob_*` output is produced directly by a Conv, with no Sigmoid or Softmax after it.
 
 ```shell
-(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.0:/workspace$ python run_onnx_mod.py
+(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ python run_onnx_mod.py
 ```
 
 ![Post-surgery ONNX detections](./readme_images/onnx_mod_pred.jpg)
@@ -216,13 +213,19 @@ With -e the quantized model is also evaluated on ./test_images with `.execute()`
 head outputs in numpy the same way run_onnx_mod.py does - the same sigmoid, per-class confidence
 filter, ltrb distance decode and top-k cap, and no NMS - so the only thing that moves between STEP #6
 and STEP #7 is the quantization itself. With BF16 the detection counts on the 10 test images match the
-float model exactly. With INT8 the counts differ on 3 of the 10 images, because some lower-confidence
-detections cross the 0.25 threshold: in 000000427655 a person drops from 0.62 to 0.17 and a truck from
-0.26 to 0.21, in 000000562581 a sports ball drops from 0.40 to 0.06, and in 000000260925 a small
-distant person rises from 0.06 to 0.28.
+float model exactly (measured with Neat SDK 3.0.0.0). With INT8 (Neat SDK 3.0.0.2) the counts differ on
+3 of the 10 images, because some lower-confidence detections cross the 0.25 threshold: 000000427655
+goes from 10 to 8 detections (a person and the truck at 0.26 drop below 0.25), 000000562581 from 5 to 4
+(a sports ball at 0.40 drops out), and 000000260925 from 2 to 3 (a small distant person appears at 0.28).
 
 -a (any shape on MLA) and -au (automatic layout conversion) are passed to the Model SDK `quantize()`
 call. With them the compiled yolo26m_mod_mpk.tar.gz contains a single MLA `.elf`.
+
+Tessellation and detessellation run on the MLA by default - `run_modelsdk.py` passes no tessellation
+parameters to `compile()`. In the compiled archive the EV74 quantize stage hands the MLA a plain
+640x640x3 INT8 image, and the MLA writes its outputs in HWC16 layout, which the EV74 only unpacks,
+slices and dequantizes; there is no separate tessellate or detessellate kernel. The archive holds
+`yolo26m_mod_mpk.json` (the stage list), the MLA `.elf`, its stats file and a copy of the compile script.
 
 The quantized and compiled artifacts land in ./build/yolo26m_mod - including the yolo26m_mod_mpk.tar.gz
 that the C++ Neat application consumes - and, with -e, the annotated evaluation images are
@@ -233,14 +236,14 @@ written as PNGs to ./build/quant_pred. Each folder is deleted and recreated when
 INT8-only quantization for highest throughput:
 
 ```shell
-(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.0:/workspace$ python run_modelsdk.py -a -au -e
+(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ python run_modelsdk.py -a -au -e
 ```
 
 
 ..or BF16 quantization for highest accuracy
 
 ```shell
-(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.0:/workspace$ python run_modelsdk.py -a -au -e -p bf16
+(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ python run_modelsdk.py -a -au -e -p bf16
 ```
 
 
@@ -256,21 +259,33 @@ STEP #7 and runs on the paired DevKit: it detects objects in the USB webcam stre
 onto the frame, and streams the result to Neat Insight in a browser on the laptop. It was written
 from `usb_insight_prompt.md`, whose first step queries the camera and writes `camera_capabilities.md`.
 
+When using Agentic AI such as Claude or Codex to create the app, use a prompt like this:
+
 ```
-USB BRIO  /dev/video0   NV12 1920x1080 @30
+Execute the instructions in usb_insight_prompt.md
+```
+
+```
+USB BRIO  /dev/video96  NV12 1920x1080 @30
      |
 Run 1 "camera"     v4l2src --> Output("frame", latest only)
      |
 APU capture thread copy frame to EV74 memory, queue it, push to the model (max 4 in flight)
      |
-Run 2 "model"      EV74 CVU   NV12 -> RGB, letterbox 640x640 (pad 114), /255, quantize INT8, tessellate
-     |             MLA        yolo26m_mod inference
-     |             EV74 CVU   detessellate + dequantize, YOLOv26 BoxDecode (conf 0.25, top 300, no NMS)
+Run 2 "model"      EV74 CVU   NV12 -> RGB, letterbox 640x640 (pad 114), /255, quantize INT8
+     |             MLA        tessellate, yolo26m_mod inference, detessellate
+     |             EV74 CVU   dequantize, YOLOv26 BoxDecode (conf 0.25, top 300, no NMS)
      |
 APU main thread    pair detections with the oldest queued frame, draw boxes + labels into NV12 Y/UV
      |
 Run 3 "encoder"    Input("annotated") --> VideoSender: Neat H.264 encoder --> RTP/UDP --> Insight
 ```
+
+The camera Run captures raw NV12 with `v4l2src` (wrapped in a `nodes::Custom` source node), because
+Neat's `nodes::UsbCameraInput` captures MJPEG only and needs a separate `SimaDecode` node to decode it.
+The device path is set in `kCameraDevice` in `app_usb_insight/src/main.cpp`. On DevKit firmware
+3.0.1 the on-chip video devices, mostly the Modalix ISP, take the lower numbers at boot, so the BRIO
+enumerates as `/dev/video96`; check `ls -l /dev/v4l/by-id/` on the DevKit if the camera is not found.
 
 Three asynchronous `Run`s - camera capture, detection, and encode/send - connected by two APU threads.
 The capture thread keeps feeding the model Run while the main thread annotates and encodes the
@@ -282,16 +297,19 @@ Annotation happens **in NV12**, so no colour conversion runs on the APU: box coo
 thickness are snapped to even values so every edge lands on a chroma sample, labels are drawn on the
 Y plane only, and NV12 is the Neat encoder's native input. BoxDecode returns coordinates already in
 camera-frame pixels, inverting the letterbox itself from the preprocess metadata, so no box rescaling
-is needed either. Measured on the DevKit, the application holds the camera's 30 fps at 1080p.
+is needed either. Measured on the DevKit with Neat SDK 3.0.0.2, the application holds the camera's
+30 fps at 1080p with no dropped frames.
 
 Build it for ARM64 in the container, then run it on the DevKit:
 
 ```shell
-[DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.0:/workspace$ ./app_usb_insight/build.sh
-[DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.0:/workspace$ dk /workspace/app_usb_insight/build/usb_insight
+[DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ ./app_usb_insight/build.sh
+[DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ dk /workspace/app_usb_insight/build/usb_insight
 ```
 
-Open the viewer on the laptop at `https://192.168.1.29:8081/static/viewer.html?src=0`. The
+The application streams to the laptop at 192.168.1.21 (`kInsightHost` in `src/main.cpp`), UDP port
+9000, Insight channel 0. Open the viewer on the laptop at
+`https://192.168.1.21:8081/static/viewer.html?src=0`. The
 application streams until it is stopped; from another container shell use
 `dk shell "pkill -INT -x usb_insight"`.
 

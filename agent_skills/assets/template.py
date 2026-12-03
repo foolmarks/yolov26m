@@ -47,12 +47,11 @@ import logging
 import sys
 import tarfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union, Any
+from typing import Dict, List, Optional, Tuple, Union
 
 import cv2
 import numpy as np
 import onnx
-import dataclasses
 
 
 # Palette-specific imports
@@ -61,7 +60,6 @@ from afe.apis.defines import (
     bfloat16_quantization,
     default_quantization,
     gen2_target,
-    TensorDRAMLayout,
 )
 from afe.apis.error_handling_variables import enable_verbose_error_messages
 from afe.apis.loaded_net import load_model, ImporterParams, onnx_source
@@ -70,8 +68,6 @@ from afe.core.utils import length_hinted
 from afe.core.configs import QuantizationPrecision
 from afe.ir.defines import RequantizationMode
 from afe.ir.tensor_type import ScalarType
-from mlc.compiler.model_graph.l1_based import TensorTessellateParameters
-from afe.ir.node import node_is_tuple
 
 
 DIVIDER = "-" * 50
@@ -162,90 +158,6 @@ def _get_onnx_input_shapes_dtypes(
 
     return shapes_by_input, dtypes_by_input
 
-
-
-
-def _build_tessellate_parameters(mla_tess: bool, mla_detess: bool, quant_model: Any) -> Dict[str, TensorTessellateParameters]:
-    """Builds tessellate parameters for compile and logs internal graph details."""
-
-    tess_params: Dict[str, TensorTessellateParameters] = {}
-    if not mla_tess and not mla_detess:
-        return tess_params
-
-    # Debug: Print internal node names for tessellate parameters
-    print(DIVIDER, flush=True)
-    print("Internal graph structure (for tessellate parameters):", flush=True)
-    print(f"  Input node names: {quant_model._net.input_node_names}", flush=True)
-    print(f"  Output node name: {quant_model._net.output_node_name}", flush=True)
-
-    # Show all nodes to find placeholder names
-    print("  All nodes:", flush=True)
-    for node_name in quant_model._net.nodes.keys():
-        node = quant_model._net.nodes[node_name]
-        from afe.ir.node import node_is_placeholder
-        if node_is_placeholder(node):
-            print(f"    PLACEHOLDER: {node_name}", flush=True)    
-    print(DIVIDER, flush=True)
-    if mla_tess and mla_detess:
-        print("MLA TESSELATION + DETESSELATION MODE ENABLED: Using internal MLA node names", flush=True)
-    elif mla_tess:
-        print("MLA TESSELATION-ONLY MODE ENABLED: Using internal MLA node names", flush=True)
-    else:
-        print("MLA DETESSELATION-ONLY MODE ENABLED: Using internal MLA node names", flush=True)
-
-    # Get the MLA node to access internal names
-    print("DEBUG: Checking for MLA_0 node...", flush=True)
-    print(f"DEBUG: Available nodes: {list(quant_model._net.nodes.keys())[:10]}...", flush=True)
-    
-    assert "MLA_0" in quant_model._net.nodes, "MLA_0 node not found in compiled model"
-    mla_node = quant_model._net.nodes["MLA_0"]
-
-    print("DEBUG: MLA node found!", flush=True)
-    print(f"DEBUG: MLA node has {len(mla_node.input_names)} inputs", flush=True)
-    print(f"DEBUG: MLA input names: {mla_node.input_names}", flush=True)
-
-    if mla_tess:
-        # Set input tessellate parameters using MLA internal names
-        input_tess_params = TensorTessellateParameters(
-            tile_shape=(0, 0, 0, 0),
-            enable_mla=True,
-            dram_layout=TensorDRAMLayout.HWC
-        )
-
-        for input_idx, input_name in enumerate(mla_node.input_names):
-            print(f"  Input {input_idx}: '{input_name}' -> MLA Direct (HWC)", flush=True)
-            tess_params[input_name] = dataclasses.replace(
-                input_tess_params,
-                persistent_mem_name=f"input_{input_idx}/{input_name}"
-            )
-
-    if mla_detess:
-        # Set output tessellate parameters using MLA internal names
-        output_tess_params = TensorTessellateParameters(
-            tile_shape=(0, 0, 0, 0),
-            enable_mla=True,
-            dram_layout=TensorDRAMLayout.HWC16
-        )
-
-        print(f"DEBUG: MLA output node name: {mla_node.ir.output_node_name}", flush=True)
-        output_node = mla_node.ir.nodes[mla_node.ir.output_node_name]
-        print(f"DEBUG: Output node is tuple: {node_is_tuple(output_node)}", flush=True)
-
-        out_names = output_node.input_node_names if node_is_tuple(output_node) else [output_node.name]
-        print(f"DEBUG: Output names: {out_names}", flush=True)
-
-        for output_idx, output_name in enumerate(out_names):
-            output_key = f"{output_name}_output"
-            print(f"  Output {output_idx}: '{output_key}' -> MLA Direct (HWC16)", flush=True)
-            tess_params[output_key] = dataclasses.replace(
-                output_tess_params,
-                persistent_mem_name=f"output_{output_idx}/{output_name}"
-            )
-
-    print(DIVIDER, flush=True)
-    print(f"DEBUG: Final tessellate_parameters keys: {list(tess_params.keys())}", flush=True)
-    print(DIVIDER, flush=True)
-    return tess_params
 
 
 
@@ -437,15 +349,11 @@ def implement(args):
         print("Skipping compile phase because --no_compile was specified.", flush=True)
         return
 
-    # parameters for tessellation - only needed if detessellation on MLA output is enabled
-    tessellate_params = _build_tessellate_parameters(args.mla_tess, args.mla_detess, quant_model)
-
     print(f"Compiling with batch size set to {args.batch_size}", flush=True)
     quant_model.compile(
         output_path=str(results_dir),
         batch_size=args.batch_size,
         log_level=logging.INFO,
-        tessellate_parameters=tessellate_params if (args.mla_tess or args.mla_detess) else None,
     )
 
     print(
@@ -495,9 +403,6 @@ def run_main():
     ap.add_argument("-no", "--no_compile",       action="store_true", help="Disable compilation. Default is enabled")
     ap.add_argument("-a",  "--any_shape_on_mla", action="store_true", help="Allow any shape on MLA output tensor. Default is disabled")
     ap.add_argument("-au", "--automatic_layout_conversion", action="store_true", help="Enable automatic layout conversion. Default is disabled")
-    # Advanced Tessellation
-    ap.add_argument("-mt", "--mla_tess",   action="store_true", help="Enable tesselation on MLA. Default is disabled")
-    ap.add_argument("-md", "--mla_detess", action="store_true", help="Enable detess on MLA. Default is disabled")
     # Engine for evaluation
     ap.add_argument("--executor", default="normal", choices=["jax", "normal"], help="Backend for verification")
     # Override nodes list for BF16 quantization
