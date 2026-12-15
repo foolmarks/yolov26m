@@ -259,7 +259,7 @@ INT8-only quantization for highest throughput:
 
 
 
-## STEP 8: Create and deploy a pipeline.
+## STEP 8a: Create and deploy a 30fps USB camera pipeline
 
 The C++ Neat application in `./app_usb_insight` consumes the `yolo26m_mod_mpk.tar.gz` built in
 STEP #7 and runs on the paired DevKit: it detects objects in the USB webcam stream, draws the boxes
@@ -326,6 +326,83 @@ The full 1920x1080 camera frame is streamed - the boxes are drawn into the NV12 
 no letterboxing or rescaling anywhere on the display path.
 
 See `app_usb_insight/README.md` for the prerequisites, build and run details.
+
+
+## STEP 8b: Create and deploy a 120fps USB camera pipeline
+
+The C++ Neat application in `./app_mjpeg120_insight` does the same job as STEP #8a at four times the
+frame rate: it detects objects in the USB webcam stream at 120 fps, draws the boxes onto the frame,
+and streams the result to Neat Insight in a browser on the laptop. The BRIO only reaches 120 fps as
+MJPEG at 640x480, so the resolution is lower than in STEP #8a. It was written from
+`mjpeg120_insight_prompt.md`, whose first step queries the camera and writes `camera_capabilities.md`.
+
+It needs the **INT8** model from STEP #7 (`run_modelsdk.py -a -au -e`). On the DevKit the INT8 model
+alone runs at 363 fps, but a BF16 build only reaches 82 fps and cannot keep up with the camera.
+
+When using Agentic AI such as Claude or Codex to create the app, use a prompt like this:
+
+```
+Execute the instructions in mjpeg120_insight_prompt.md
+```
+
+```
+USB BRIO  MJPEG 640x480 @120
+     |
+Run 1 "detector"   UsbCameraInput --> SimaDecode: hardware JPEG decode to NV16
+     |
+     |--> NV16 frame ---------------------------------------------------------------.
+     |                                                                              |
+     |--> EV74 CVU   NV16 -> RGB, letterbox 640x640 (pad 114), /255, quantize INT8  |
+     |    MLA        yolo26m_mod inference                                          |
+     |    EV74 CVU   dequantize, YOLOv26 BoxDecode (conf 0.25, top 300, no NMS)     |
+     |                                                                              |
+     |<-- Combine(ByFrame): pair each frame with its own detections <---------------'
+     |
+APU main thread    NV16 -> NV12, draw boxes + labels into NV12 Y/UV
+     |
+Run 2 "encoder"    Input("annotated") --> VideoSender: Neat H.264 encoder --> RTP/UDP --> Insight
+```
+
+The camera is read with Neat's `nodes::UsbCameraInput`, which outputs the camera's JPEG frames, and
+`nodes::SimaDecode` decodes them in the Modalix hardware decoder. The BRIO's JPEGs use 4:2:2 chroma,
+so they decode to NV16, which the EV74 preprocessing reads directly. There is no device path to set:
+the application uses the first USB camera that Neat finds.
+
+Two asynchronous `Run`s - detection and encode/send - connected by the APU main thread. Capture,
+decode and inference share one Run, so decoded frames reach the EV74 without a copy through the APU,
+and `Combine(ByFrame)` makes sure each detection set is drawn on the frame it came from. If the
+pipeline falls behind, a short queue after the camera drops stale frames instead of letting latency
+build up.
+
+Annotation happens **in NV12**, as in STEP #8a, because NV12 is the only input the Neat encoder
+accepts. The APU first converts each frame from NV16 by averaging pairs of chroma rows, and rescales
+the JPEG's full-range levels to the limited range used for video. BoxDecode returns coordinates
+already in camera-frame pixels, so no box rescaling is needed. Converting, drawing and handing the
+frame to the encoder takes 1.9 ms of the 8.3 ms available per frame.
+
+Measured on the DevKit with Neat SDK 3.0.0.2, the application runs at the camera's 120 fps, except
+for a pause of about 130 ms every 10.24 s that drops about 8 frames and brings the average down to
+about 119 fps. The same pause occurs when the model runs alone, without the camera, annotation or
+encoder; its cause has not been identified.
+
+Build it for ARM64 in the container, then run it on the DevKit:
+
+```shell
+[DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ ./app_mjpeg120_insight/build.sh
+[DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ dk /workspace/app_mjpeg120_insight/build/mjpeg120_insight
+```
+
+The application streams to the laptop at 192.168.1.21 (`kInsightHost` in `src/main.cpp`), UDP port
+9000, Insight channel 0. This is the same channel as STEP #8a, and both applications use the same
+camera, so run only one at a time. Open the viewer on the laptop at
+`https://192.168.1.21:8081/static/viewer.html?src=0`. The
+application streams until it is stopped; from another container shell use
+`dk shell "pkill -INT -f build/mjpeg120_insight"`.
+
+The full 640x480 camera frame is streamed, with no letterboxing or rescaling on the display path.
+The stream carries 120 fps, but a 60 Hz laptop screen only shows about half of the frames.
+
+See `app_mjpeg120_insight/README.md` for the prerequisites, build and run details.
 
 
 ## On-board telemetry with Sentinel

@@ -40,7 +40,7 @@
     * Convert from USB camera's output video format to RGB.
     * Preprocessing.
     * Quantize.
-    * Tessellate.
+
 
 #### Model inference
 * Execute on MLA:

@@ -49,7 +49,7 @@ Always read and obey instructions in this file.
     * If opening an image file with OpenCV, convert from BGR to RGB.
     * If the input tensor dimensions do not match the Yolo26m model input dimensions, use Ultralytics-style letterbox resizing and padding with color=114,114,114.
     * Normalize by dividing pixel values by `255` to move values into the `0.0` to `1.0` range.
-    * For pipelines running on hardware, also need quantization and tesselation.
+    * For pipelines running on hardware, also need quantization.
 * Check if suitable functions already exists in utils.py before creating new code.
 
 ## Inference
@@ -72,7 +72,7 @@ Always read and obey instructions in this file.
         * No NMS
 * For compiled models run in hardware as part of a pipeline:
     * Yolov26m post-processing executed by Neat's box decoder (BoxDecode) to produce bounding box coordinates.
-        * Include Dequantization and Detesselation.
+        * Include Dequantization.
         * Assume raw logits are being received from the model.
         * Return bounding boxes that are sized to the original camera input dimensions - stop and warn if this is not possible.
         * Use: conf=0.25 max_det=300
