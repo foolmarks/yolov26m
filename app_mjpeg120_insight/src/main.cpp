@@ -196,6 +196,7 @@ int main(int argc, char** argv) {
     camera.width = kWidth;
     camera.height = kHeight;
     camera.framerate_num = kFps;
+    camera.queue_depth = 16;  // holds the frames that arrive during a 130 ms model stall
     const neat::UsbCameraInfo info = neat::usb_camera_info(camera);
     if (info.decoded_format != neat::FormatTag::NV16)
       throw std::runtime_error("the camera's JPEGs do not decode to NV16");

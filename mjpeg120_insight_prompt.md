@@ -39,6 +39,7 @@
 #### USB camera input
 * Use MJPEG format, 120 fps, 640x480 resolution.
 * Capture with Neat's `UsbCameraInput` node, which outputs JPEG frames.
+    * Tune the depth of the leaky queue to avoid lost frames.
 * Decode the JPEG frames to NV16 with Neat's `SimaDecode` node (hardware decoder).
 
 #### Image Preprocessing

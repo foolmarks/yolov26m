@@ -4,7 +4,7 @@ YOLO26m object detection at 120 fps on the USB camera attached to the Modalix De
 annotated video streamed to Neat Insight on the laptop.
 
 ```
-detector Run  UsbCameraInput  MJPEG 640x480 @ 120 fps
+detector Run  UsbCameraInput  MJPEG 640x480 @ 120 fps, leaky queue of 16 frames
               SimaDecode      hardware JPEG decode -> NV16
               EV74            NV16 -> RGB, letterbox 640x640 (pad 114), /255, quantize
               MLA             yolo26m_mod
@@ -55,9 +55,18 @@ Open the viewer on the laptop: `https://192.168.1.21:8081/static/viewer.html?src
 
 | | |
 | --- | --- |
-| Throughput | 120 fps, about 119 fps averaged over the stall below |
+| Throughput | 120 fps, no dropped frames |
 | INT8 model alone | 363 fps, 5.6 ms latency |
-| APU time per frame | 1.9 ms (convert, draw, push to encoder) |
+| APU time per frame | about 2 ms (convert, draw, push to encoder) |
 
-Known issue: model execution on the DevKit pauses for about 130 ms every 10.24 s, dropping about
-8 frames. It also happens when the model runs alone, without the camera, encoder or annotation.
+Known issue: model execution on the DevKit pauses for about 135 ms every 10.24 s, so the video
+briefly freezes. It also happens when the model runs alone, without the camera, encoder or
+annotation. `camera.queue_depth` in `src/main.cpp` sets how many frames are lost in each pause:
+
+| Queue depth | Average fps | Frames lost per pause |
+| --- | --- | --- |
+| 2 (Neat default) | 119.2 | about 8 |
+| 4 | 119.5 | about 6 |
+| 8 | 119.8 | about 2 |
+| 12 | 120.0 | 0 |
+| 16 (used here) | 120.0 | 0 |
