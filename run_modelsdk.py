@@ -58,6 +58,7 @@ import onnx
 # Palette-specific imports
 from afe.apis.defines import (
     CalibrationMethod,
+    SkipCalibration,
     bfloat16_quantization,
     default_quantization,
     gen2_target,
@@ -304,23 +305,24 @@ def implement(args):
     Quantize
     """
     # set number of quantization precision bits and quantization scheme based on command line arguments
+    override_nodes = []
     if args.precision == "bf16":
         print("Using BF16 quantization", flush=True)
         quant_config = bfloat16_quantization
+        calib_method = SkipCalibration()
     else:
         print("Using INT8 quantization", flush=True)
         quant_config = default_quantization
+        calib_method = CalibrationMethod.from_str(args.calib_method)
 
-
-    # quantization precision override: use BF16 quantization regardless of the global quant config
-    override_nodes = []
-    if args.override_nodes is not None:
-        override_nodes.extend(
-            node_name
-            for line in args.override_nodes.read_text().splitlines()
-            if (node_name := line.strip())
-        )
-        print(f"BF16 quantization override nodes: {override_nodes}", flush=True)
+        # quantization precision override: use BF16 quantization regardless of the global quant config
+        if args.override_nodes is not None:
+            override_nodes.extend(
+                node_name
+                for line in args.override_nodes.read_text().splitlines()
+                if (node_name := line.strip())
+            )
+            print(f"BF16 quantization override nodes: {override_nodes}", flush=True)
 
 
     if args.requant_mode == "tflite":
@@ -334,7 +336,7 @@ def implement(args):
     quant_config = (
         quant_config \
         .with_bias_correction(args.bias_corr) \
-        .with_calibration(CalibrationMethod.from_str(args.calib_method)) \
+        .with_calibration(calib_method) \
         .with_channel_equalization(args.chan_equal) \
         .with_smooth_quant(False) \
         .with_requantization_mode(requantization_mode) \
@@ -433,7 +435,7 @@ def run_main():
     ap.add_argument("-cd", "--calib_dir",  type=Path, default="./calib_images", help="Path to folder containing calibration samples. Default is ./calib_images")
     ap.add_argument("-td", "--test_dir",   type=Path, default="./test_images", help="Path to folder containing test samples. Default is ./test_images")
     # quantization options
-    ap.add_argument("-cm", "--calib_method", type=str, default="min_max", choices=["mse", "min_max", "moving_average", "entropy", "percentile"], help="Calibration method. Default is min_max")
+    ap.add_argument("-cm", "--calib_method", type=str, default="min_max", choices=["mse", "min_max", "moving_average", "entropy", "percentile"], help="Calibration method. Ignored when --precision is bf16. Default is min_max")
     ap.add_argument("-nc", "--num_calib_samples", type=int, default=100, help="Number of calibration samples to use. Default is 100")
     ap.add_argument("-nt", "--num_test_samples", type=int, default=100, help="Number of test samples to use. Default is 100")
     ap.add_argument("-bc", "--bias_corr",  action="store_true", help="Use bias correction. Default is no bias correction")

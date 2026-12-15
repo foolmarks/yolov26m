@@ -57,6 +57,7 @@ import onnx
 # Palette-specific imports
 from afe.apis.defines import (
     CalibrationMethod,
+    SkipCalibration,
     bfloat16_quantization,
     default_quantization,
     gen2_target,
@@ -242,24 +243,25 @@ def implement(args):
     """
     Quantize
     """
+    override_nodes = []
     # set number of quantization precision bits and quantization scheme based on command line arguments
     if args.precision == "bf16":
         print("Using BF16 quantization", flush=True)
         quant_config = bfloat16_quantization
+        calib_method = SkipCalibration()
     else:
         print("Using INT8 quantization", flush=True)
         quant_config = default_quantization
+        calib_method = CalibrationMethod.from_str(args.calib_method)
 
-
-    # quantization precision override: use BF16 quantization regardless of the global quant config
-    override_nodes = []
-    if args.override_nodes is not None:
-        override_nodes.extend(
-            node_name
-            for line in args.override_nodes.read_text().splitlines()
-            if (node_name := line.strip())
-        )
-        print(f"BF16 quantization override nodes: {override_nodes}", flush=True)
+        # quantization precision override: use BF16 quantization regardless of the global quant config
+        if args.override_nodes is not None:
+            override_nodes.extend(
+                node_name
+                for line in args.override_nodes.read_text().splitlines()
+                if (node_name := line.strip())
+            )
+            print(f"BF16 quantization override nodes: {override_nodes}", flush=True)
 
 
     if args.requant_mode == "tflite":
@@ -273,7 +275,7 @@ def implement(args):
     quant_config = (
         quant_config \
         .with_bias_correction(args.bias_corr) \
-        .with_calibration(CalibrationMethod.from_str(args.calib_method)) \
+        .with_calibration(calib_method) \
         .with_channel_equalization(args.chan_equal) \
         .with_smooth_quant(False) \
         .with_requantization_mode(requantization_mode) \
@@ -295,7 +297,7 @@ def implement(args):
 
     # run per-layer quantization error analysis
     print("Running quantization error analysis...", flush=True)
-    quant_model.analyze_quantization_error(evaluation_data=calib_data[0:10],
+    quant_model.analyze_quantization_error(evaluation_data=test_data[0:10],
                                            error_metric='mse',
                                            log_level=logging.INFO,
                                            local_feed=True)
@@ -315,7 +317,7 @@ def implement(args):
         use_jax = (args.executor == "jax")
         print(f"Executing quantized model (backend={'jax' if use_jax else 'normal'})...", flush=True)
 
-        # prepare test data in the same way as calibration data
+        # prepare evaluation data in the same way as calibration data
         # === AGENT:BEGIN Create test data ===
         # GOAL: prepare test data for each input of the model. The data should be preprocessed in the same way as the model expects (e.g., resizing, normalization).
         # INPUTS: The test data can be loaded from files or generated synthetically.

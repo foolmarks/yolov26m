@@ -247,6 +247,13 @@ INT8-only quantization for highest throughput:
 ```
 
 
+..or mixed INT8/BF16 precision - override.txt is populated with nodes that must be quantized with BF16 precision, all others are INT8:
+
+```shell
+(model-compiler) [DevKit 192.168.1.20:/workspace] user@neat-sdk-v3.0.0.2:/workspace$ python run_modelsdk.py -a -au -e -on ./override.txt
+```
+
+
 
 ![Quant model detections](./readme_images/quant_pred.jpg)
 
