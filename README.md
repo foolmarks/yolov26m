@@ -387,10 +387,7 @@ already in camera-frame pixels, so no box rescaling is needed. Converting, drawi
 frame to the encoder takes about 2 ms of the 8.3 ms available per frame.
 
 Measured on the DevKit with Neat SDK 3.0.0.2, the application holds the camera's 120 fps with no
-dropped frames. The video still pauses for about 135 ms every 10.24 s. The same pause occurs when the
-model runs alone, without the camera, annotation or encoder; its cause has not been identified. The
-camera queue is sized to absorb it: with Neat's default depth of 2, about 8 frames are lost in each
-pause and the average drops to about 119 fps.
+dropped frames.
 
 Build it for ARM64 in the container, then run it on the DevKit:
 
