@@ -61,7 +61,9 @@ Open the viewer on the laptop: `https://192.168.1.21:8081/static/viewer.html?src
 
 Known issue: model execution on the DevKit pauses for about 135 ms every 10.24 s, so the video
 briefly freezes. It also happens when the model runs alone, without the camera, encoder or
-annotation. `camera.queue_depth` in `src/main.cpp` sets how many frames are lost in each pause:
+annotation. The cause is the Linux kernel's periodic check for connected monitors, which keeps a CPU
+core busy for about 100 ms. The model pauses only while that check runs on core 0, so the pauses
+can come and go. `camera.queue_depth` in `src/main.cpp` sets how many frames are lost in each pause:
 
 | Queue depth | Average fps | Frames lost per pause |
 | --- | --- | --- |
